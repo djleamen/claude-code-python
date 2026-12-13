@@ -9,7 +9,7 @@ import os
 import subprocess
 import sys
 
-from openai import OpenAI
+from openai import OpenAI, OpenAIError
 from openai.types.chat import ChatCompletionMessageParam, ChatCompletionToolParam
 
 API_KEY = os.getenv("OPENROUTER_API_KEY")
@@ -89,7 +89,8 @@ def main():
     args = p.parse_args()
 
     if not API_KEY:
-        raise RuntimeError("OPENROUTER_API_KEY is not set")
+        print("Error: OPENROUTER_API_KEY is not set", file=sys.stderr)
+        sys.exit(1)
 
     client = OpenAI(api_key=API_KEY, base_url=BASE_URL)
 
@@ -208,4 +209,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except OpenAIError as e:
+        # API, auth and network failures: report them without a traceback.
+        print(f"Error: {e}", file=sys.stderr)
+        sys.exit(1)

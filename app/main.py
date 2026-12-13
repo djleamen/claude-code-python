@@ -16,6 +16,72 @@ API_KEY = os.getenv("OPENROUTER_API_KEY")
 BASE_URL = os.getenv("OPENROUTER_BASE_URL", default="https://openrouter.ai/api/v1")
 
 
+def read_file(file_path: str) -> str:
+    """Return the file's text, or an error message."""
+    try:
+        with open(file_path, "r", encoding="utf-8") as f:
+            return f.read()
+    except (OSError, UnicodeDecodeError) as e:
+        return f"Error reading file: {str(e)}"
+
+
+def write_file(file_path: str, content: str) -> str:
+    """Write content to the file and report the outcome."""
+    try:
+        with open(file_path, "w", encoding="utf-8") as f:
+            f.write(content)
+        return f"Successfully wrote to {file_path}"
+    except OSError as e:
+        return f"Error writing file: {str(e)}"
+
+
+def run_bash(command: str) -> str:
+    """Run a shell command and return its combined stdout and stderr."""
+    try:
+        result = subprocess.run(
+            command,
+            shell=True,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False
+        )
+    except subprocess.TimeoutExpired:
+        return "Error: Command timed out after 30 seconds"
+    except (OSError, ValueError) as e:
+        return f"Error executing command: {str(e)}"
+    # Combine stdout and stderr
+    output = result.stdout
+    if result.stderr:
+        output += result.stderr
+    return output if output else "Command executed successfully"
+
+
+# Tool name -> (function, the argument names it takes, in order).
+TOOL_FUNCTIONS = {
+    "Read": (read_file, ("file_path",)),
+    "Write": (write_file, ("file_path", "content")),
+    "Bash": (run_bash, ("command",)),
+}
+
+
+def run_tool(name: str, arguments_json: str) -> str:
+    """Run one tool call and return its result, or an error the model can act on."""
+    if name not in TOOL_FUNCTIONS:
+        return f"Error: unknown tool {name!r}; available tools: {', '.join(TOOL_FUNCTIONS)}"
+    function, parameters = TOOL_FUNCTIONS[name]
+    try:
+        arguments = json.loads(arguments_json or "{}")
+    except json.JSONDecodeError as e:
+        return f"Error: arguments for {name} are not valid JSON: {e}"
+    if not isinstance(arguments, dict):
+        return f"Error: arguments for {name} must be a JSON object"
+    missing = [p for p in parameters if p not in arguments]
+    if missing:
+        return f"Error: {name} needs {', '.join(missing)}"
+    return function(*(arguments[p] for p in parameters))
+
+
 def main():
     """Main function to run the Claude Code agent."""
     p = argparse.ArgumentParser()
@@ -124,75 +190,15 @@ def main():
 
         # Check if there are tool calls
         if message.tool_calls and len(message.tool_calls) > 0:
-            # Execute each tool call
+            # Every tool call needs a tool reply, or the next request is
+            # rejected, so failures are reported back to the model as text.
             for tool_call in message.tool_calls:
-                function_name = tool_call.function.name
-                arguments_json = tool_call.function.arguments
-                arguments = json.loads(arguments_json)
-
-                # Execute the Read tool
-                if function_name == "Read":
-                    file_path = arguments["file_path"]
-                    try:
-                        with open(file_path, "r", encoding="utf-8") as f:
-                            file_contents = f.read()
-                        tool_result = file_contents
-                    except (FileNotFoundError, IOError) as e:
-                        tool_result = f"Error reading file: {str(e)}"
-
-                    # Add tool result to conversation
-                    messages.append({
-                        "role": "tool",
-                        "tool_call_id": tool_call.id,
-                        "content": tool_result
-                    })
-
-                # Execute the Write tool
-                elif function_name == "Write":
-                    file_path = arguments["file_path"]
-                    content = arguments["content"]
-                    try:
-                        with open(file_path, "w", encoding="utf-8") as f:
-                            f.write(content)
-                        tool_result = f"Successfully wrote to {file_path}"
-                    except (IOError, OSError) as e:
-                        tool_result = f"Error writing file: {str(e)}"
-
-                    # Add tool result to conversation
-                    messages.append({
-                        "role": "tool",
-                        "tool_call_id": tool_call.id,
-                        "content": tool_result
-                    })
-
-                # Execute the Bash tool
-                elif function_name == "Bash":
-                    command = arguments["command"]
-                    try:
-                        result = subprocess.run(
-                            command,
-                            shell=True,
-                            capture_output=True,
-                            text=True,
-                            timeout=30,
-                            check=False
-                        )
-                        # Combine stdout and stderr
-                        output = result.stdout
-                        if result.stderr:
-                            output += result.stderr
-                        tool_result = output if output else "Command executed successfully"
-                    except subprocess.TimeoutExpired:
-                        tool_result = "Error: Command timed out after 30 seconds"
-                    except (OSError, ValueError) as e:
-                        tool_result = f"Error executing command: {str(e)}"
-
-                    # Add tool result to conversation
-                    messages.append({
-                        "role": "tool",
-                        "tool_call_id": tool_call.id,
-                        "content": tool_result
-                    })
+                messages.append({
+                    "role": "tool",
+                    "tool_call_id": tool_call.id,
+                    "content": run_tool(tool_call.function.name,
+                                        tool_call.function.arguments)
+                })
             # Continue loop to send tool results back
         else:
             # No tool calls, we have the final response
